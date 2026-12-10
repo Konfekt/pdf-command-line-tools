@@ -34,10 +34,9 @@ if [ -f "$1" ]; then
   parent="${file%/*}"
   dir="${parent##*/}"
 else
-  echo "pdfmerge: merge pdf files"
-  echo "usage: pdfmerge <files>"
-  echo "Please specify files."
-  exit
+  echo "usage: ${0##*/} <file.pdf>..." >&2
+  echo "Please specify files." >&2
+  exit 1
 fi
 
 if [ -f "$dir".pdf ]; then
