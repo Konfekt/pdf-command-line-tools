@@ -2,8 +2,6 @@
 
 # From https://github.com/SavvyBud/Dockerfile-unpaper/blob/cfb5ab986389dd1dbe70739839ac5c991de1a047/unpaper.sh
 
-#!/usr/bin/env bash
-
 # trace exit on error of program or pipe (or use of undeclared variable)
 set -o errtrace -o errexit -o pipefail # -o nounset
 # optionally debug output by supplying TRACE=1
@@ -31,53 +29,57 @@ if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
 fi
 
 if [ $# -ne 1 ] || [ ! -f "$1" ]; then
-    cat <<EOF
+    cat >&2 <<EOF
 pdf-unpaper - cleanses a scanned PDF
 Usage:  pdf-unpaper <PDF file>
 EOF
-exit 0
+    exit 1
 fi
 
 opts=
 # opts="$opts --layout single --size a4 --input-pages 1 --output-pages 1"
-# echo "Using unpaper options:"
-# echo "$opts"
 
+input="$1"
+# the result is written next to the input file
+output="${input%.pdf}_unpaper.pdf"
 WD="$(pwd)"
-trap 'cd "$WD"; rm -rf "$TMP"' INT TERM EXIT
+case "$output" in
+  /*) ;;
+  *) output="$WD/$output" ;;
+esac
 
 TMP="$(mktemp -d)"
-input="$1"
-cp "$input" "$TMP"/
+trap 'cd "$WD"; rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
+cp -- "$input" "$TMP"/in.pdf
 cd "$TMP" || exit 1
 
 echo "Converting PDF file to PPM files..."
-pdftoppm "$1" scan
+pdftoppm in.pdf scan
 
 echo "Renaming files for unpaper consumption..."
 nmb=1
 for i in ./scan*.ppm
 do
   str="$(printf "%03d" $nmb)"
-  if [ "$i" != "$str" ]; then
+  if [ "$i" != "./scan-$str.ppm" ]; then
     mv "$i" "scan-$str.ppm"
   fi
   nmb=$((nmb + 1))
-  echo "$i/scan-$str.ppm"
 done
 
 echo "Running unpaper..."
 unpaper --verbose $opts scan-%03d.ppm unpaper-%03d.ppm
 for i in unpaper*.ppm
 do
-  echo "Converting $i to ${i%%.ppm}.tiff..."
-  ppm2tiff "$i" "${i%%.ppm}.tiff"
+  echo "Converting $i to ${i%.ppm}.tiff..."
+  ppm2tiff "$i" "${i%.ppm}.tiff"
 done
 echo "Combining all TIFF files into all.tiff"
 tiffcp ./*.tiff ./all.tiff
 echo "Converting TIFF files back to a PDF file..."
 
-output=./"${1%%.pdf}_unpaper.pdf"
-tiff2pdf -z -o "$output" all.tiff
-cp "$output" "$WD"/
+tiff2pdf -z -o out.pdf all.tiff
+cp out.pdf "$output"
