@@ -26,61 +26,76 @@ if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
   exit
 fi
 
-ocrmypdfCmdArgs="--skip-text"
+ocrmypdfCmdArgs=(--skip-text)
 # these options more than double file size
-# ocrmypdfCmdArgs="$ocrmypdfCmdArgs --deskew --clean-final --remove-vectors"
+# ocrmypdfCmdArgs+=(--deskew --clean-final --remove-vectors)
 
 # if the new OCRed file size is bigger than this percentage times the
 # old file size then keep the old file
 threshold=200
 
-# to avoid Profile file not available (tesseract_opencl_profile_devices.dat)
-[ -f tesseract_opencl_profile_devices.dat ] || tesseract --list-langs
+if ! command -v ocrmypdf >/dev/null 2>&1; then
+  echo "ocrmypdf not found." >&2
+  exit 127
+fi
 
-trap 'rm tesseract_opencl_profile_devices.dat' EXIT
+# to avoid Profile file not available (tesseract_opencl_profile_devices.dat),
+# let tesseract create it once, and remove it afterwards if it was created here
+profile=tesseract_opencl_profile_devices.dat
+created_profile=
+if [ ! -f "$profile" ]; then
+  tesseract --list-langs >/dev/null 2>&1 || true
+  if [ -f "$profile" ]; then created_profile=1; fi
+fi
 
-fileext() {
-    case "$1" in
-        .*.*) extension=${1##*.} ;;
-        .*) extension= ;;
-        *.*) extension=${1##*.} ;;
-    esac
-    echo "$extension"
-} && export -f fileext
+file_ocr=
+cleanup() {
+  [[ -z "$file_ocr" ]] || rm -f -- "$file_ocr"
+  [[ -z "$created_profile" ]] || rm -f -- "$profile"
+}
+trap cleanup EXIT
 
-args=("$@")
-for arg in "${args[@]}"; do
-    if [[ ! -f "$arg" ]]; then
-        params+=("$arg")
-        shift
-    fi
+# the arguments before the first existing file are options for ocrmypdf
+params=()
+while [ $# -gt 0 ] && [ ! -f "$1" ]; do
+  params+=("$1")
+  shift
 done
 
+status=0
 for file in "$@"; do
-    fileext="$(fileext "$file")"
-    if [ "$fileext" != "pdf" ]; then
-        echo "$file does not seem to be a PDF file. Exiting."
-        return 1
-    fi
-    file_ocr="$file.ocr"
-    echo "Processing $file ..."
-    trap 'rm "$file_ocr"' EXIT
-    ocrmypdf "${params[@]}" ${ocrmypdfCmdArgs} "$file" "$file_ocr"
-    if [ $? -eq 0 ]; then
-        old_size=$(stat --printf="%s" "$file")
-        new_size=$(stat --printf="%s" "$file_ocr")
-        percent=$((new_size * 100 / old_size))
-        echo -n "New size: $percent%. "
-        if [ $percent -gt $threshold ]; then
-            echo "Keeping original."
-            rm "$file_ocr"
-        else
-            echo "Replacing file."
-            mv "$file_ocr" "$file"
-        fi
+  if [[ ! -f "$file" ]]; then
+    echo "$file is not a file. Skipping." >&2
+    status=1
+    continue
+  fi
+  case "$file" in
+    (*.[Pp][Dd][Ff]) ;;
+    (*) echo "$file does not seem to be a PDF file. Skipping." >&2; status=1; continue ;;
+  esac
+  file_ocr="$file.ocr"
+  echo "Processing $file ..."
+  if ocrmypdf ${params[@]+"${params[@]}"} "${ocrmypdfCmdArgs[@]}" "$file" "$file_ocr"; then
+    old_size=$(wc -c <"$file")
+    new_size=$(wc -c <"$file_ocr")
+    if (( old_size == 0 )); then
+      echo "Original file is empty. Keeping original." >&2
+      status=1
     else
-        echo "Error occurred. Keeping original."
-        exit 1
+      percent=$((new_size * 100 / old_size))
+      echo -n "New size: $percent%. "
+      if (( percent > threshold )); then
+        echo "Keeping original."
+      else
+        echo "Replacing file."
+        mv -- "$file_ocr" "$file"
+      fi
     fi
-
+  else
+    echo "Error occurred. Keeping original." >&2
+    status=1
+  fi
+  rm -f -- "$file_ocr"
 done
+
+exit "$status"
