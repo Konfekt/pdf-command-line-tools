@@ -26,33 +26,58 @@ if [[ "${1-}" =~ ^-*h(elp)?$ ]]; then
   exit
 fi
 
+if ! command -v pdfsizeopt >/dev/null 2>&1; then
+  echo "pdfsizeopt not found." >&2
+  exit 127
+fi
+
 # percentage of the original size above which file is kept after compression
 export threshold=90
 
 sizeopt() {
-    f="$1"
-    fnew="$f.new"
+    local f=$1
+    local fnew=$f.new
+    local old_size new_size percent
+
+    if [[ ! -f "$f" ]]; then
+        echo "$f is not a file. Skipping." >&2
+        return 1
+    fi
+
     echo "Compressing $f ..."
-    pdfsizeopt --use-pngout=no --use-image-optimizer=optipng "$f" "$fnew"
-    old_size=$(stat --printf="%s" "$f")
-    new_size=$(stat --printf="%s" "$fnew")
+    if ! pdfsizeopt --use-pngout=no --use-image-optimizer=optipng "$f" "$fnew"; then
+        echo "Error occurred. Keeping original." >&2
+        rm -f -- "$fnew"
+        return 1
+    fi
+
+    old_size=$(wc -c <"$f")
+    new_size=$(wc -c <"$fnew")
+    if (( old_size == 0 )); then
+        echo "Original file is empty. Keeping original." >&2
+        rm -f -- "$fnew"
+        return 1
+    fi
+
     percent=$((new_size * 100 / old_size))
     echo -n "New size: $percent%. "
 
-    if [ $percent -gt $threshold ]; then
+    if (( percent > threshold )); then
         echo "Keeping original."
-        rm "$fnew"
-        return
+        rm -f -- "$fnew"
     else
         echo "Replacing file."
-        mv "$fnew" "$f"
+        mv -- "$fnew" "$f"
     fi
 } && export -f sizeopt
 
+status=0
 if command -v parallel >/dev/null 2>&1; then
-    parallel sizeopt {} ::: "$@"
+    parallel sizeopt {} ::: "$@" || status=$?
 else
-  for f in "$@"; do
-    sizeopt "$f"
-  done
+    for f in "$@"; do
+        sizeopt "$f" || status=$?
+    done
 fi
+
+exit "$status"
